@@ -477,10 +477,41 @@ end
 -- =====================================================================
 -- GIAO DIỆN RAYFIELD UI V10.0
 -- =====================================================================
+-- Palette riêng của menu, chỉ áp dụng khi mở hoặc khi chọn màu.
+local rgb = Color3.fromRGB
+local mint = {
+    TextColor = rgb(228, 242, 239),
+    Background = rgb(18, 30, 34), Topbar = rgb(26, 43, 47), Shadow = rgb(9, 16, 18),
+    NotificationBackground = rgb(26, 43, 47), NotificationActionsBackground = rgb(197, 233, 222),
+    TabBackground = rgb(32, 49, 53), TabStroke = rgb(61, 84, 85),
+    TabBackgroundSelected = rgb(166, 224, 207), TabTextColor = rgb(213, 231, 228),
+    SelectedTabTextColor = rgb(18, 44, 39),
+    ElementBackground = rgb(27, 43, 47), ElementBackgroundHover = rgb(35, 55, 58),
+    SecondaryElementBackground = rgb(22, 36, 40), ElementStroke = rgb(50, 72, 75),
+    SecondaryElementStroke = rgb(43, 61, 65),
+    SliderBackground = rgb(48, 91, 88), SliderProgress = rgb(77, 145, 129), SliderStroke = rgb(128, 201, 178),
+    ToggleBackground = rgb(21, 34, 38), ToggleEnabled = rgb(159, 224, 200),
+    ToggleDisabled = rgb(109, 125, 130), ToggleEnabledStroke = rgb(190, 238, 218),
+    ToggleDisabledStroke = rgb(128, 143, 147), ToggleEnabledOuterStroke = rgb(94, 148, 135),
+    ToggleDisabledOuterStroke = rgb(62, 80, 84), DropdownSelected = rgb(50, 78, 77),
+    DropdownUnselected = rgb(29, 45, 49), InputBackground = rgb(23, 37, 41),
+    InputStroke = rgb(73, 98, 100), PlaceholderColor = rgb(169, 191, 191),
+}
+local themeNames = { "Bạc hà đêm", "Tím thạch anh", "Đại dương", "Hổ phách" }
+local menuThemes = {
+    [themeNames[1]] = mint,
+    [themeNames[2]] = "Amethyst",
+    [themeNames[3]] = "Ocean",
+    [themeNames[4]] = "AmberGlow",
+}
+local activeThemeName = themeNames[1]
+
 local Window = Rayfield:CreateWindow({
+    Theme = mint,
+    ToggleUIKeybind = Enum.KeyCode.Backquote,
     Name = "PHUOCTHOPC HUB v10.0 | BLOX FRUITS & PVP",
-    LoadingTitle = "PhuocThoPC Control Hub v10.0",
-    LoadingSubtitle = "Mouse.Hit Silent Aim • Camera Lock • Skeleton ESP",
+    LoadingTitle = "PhuocThoPC  /  Control Hub",
+    LoadingSubtitle = "V10  •  Bạc hà đêm",
     ConfigurationSaving = { Enabled = false },
     Discord = { Enabled = false },
     KeySystem = false
@@ -693,6 +724,21 @@ TabVisuals:CreateToggle({
 })
 
 -- TAB SYSTEM
+TabSystem:CreateSection("Giao diện")
+TabSystem:CreateDropdown({
+    Name = "Bảng màu menu",
+    Options = themeNames,
+    CurrentOption = { activeThemeName },
+    MultipleOptions = false,
+    Callback = function(selection)
+        local name = type(selection) == "table" and selection[1] or selection
+        if menuThemes[name] and name ~= activeThemeName then
+            Window.ModifyTheme(menuThemes[name])
+            activeThemeName = name
+        end
+    end,
+})
+
 TabSystem:CreateSection("Tiện ích hệ thống")
 
 TabSystem:CreateToggle({
