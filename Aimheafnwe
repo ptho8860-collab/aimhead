@@ -1,5 +1,5 @@
 -- =====================================================================
--- PHUOCTHOPC CONTROL HUB - V10.2 (FULL REBUILD - CENTERED FOV & ESP)
+-- PHUOCTHOPC CONTROL HUB - V10.3 (1920x1080 @ 125% DPI CALIBRATION)
 -- =====================================================================
 
 local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
@@ -35,6 +35,9 @@ local Config = {
     FovRadius = 180,
     ShowFov = true,
     FovInsetMode = "Subtract",   -- "Subtract" | "Add" | "None"
+    DrawingScale = 1.0,          -- 1.0 mặc định; thử 1.25 nếu executor không tự áp DPI 125%
+    ScreenOffsetX = 0,           -- Tinh chỉnh ngang (px)
+    ScreenOffsetY = 0,           -- Tinh chỉnh dọc (px)
     AimSmoothness = 0.45,
     HitboxEnabled = false,
     HitboxSize = 14,
@@ -158,7 +161,7 @@ local function getScreenCenter()
     if not camera then camera = Workspace.CurrentCamera end
     if not camera then return Vector2.zero end
 
-    local vp = camera.ViewportSize
+    local vp = camera.ViewportSize * Config.DrawingScale
     local baseCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
     local inset = Vector2.zero
 
@@ -167,16 +170,18 @@ local function getScreenCenter()
             return GuiService:GetGuiInset()
         end)
         if ok and typeof(topLeftInset) == "Vector2" then
-            inset = topLeftInset
+            inset = topLeftInset * Config.DrawingScale
         end
     end
 
+    local center = baseCenter
     if Config.FovInsetMode == "Subtract" then
-        return baseCenter - inset
+        center = baseCenter - inset
     elseif Config.FovInsetMode == "Add" then
-        return baseCenter + inset
+        center = baseCenter + inset
     end
-    return baseCenter
+
+    return center + Vector2.new(Config.ScreenOffsetX, Config.ScreenOffsetY)
 end
 
 local function getRootPart(char)
@@ -532,7 +537,7 @@ local function healthColor(ratio)
 end
 
 -- =====================================================================
--- GIAO DIỆN RAYFIELD UI V10.2
+-- GIAO DIỆN RAYFIELD UI V10.3
 -- =====================================================================
 local rgb = Color3.fromRGB
 local mint = {
@@ -565,9 +570,9 @@ local activeThemeName = themeNames[1]
 local Window = Rayfield:CreateWindow({
     Theme = mint,
     ToggleUIKeybind = Enum.KeyCode.Backquote,
-    Name = "PHUOCTHOPC HUB v10.2 | CENTERED ESP",
+    Name = "PHUOCTHOPC HUB v10.3 | 1080p 125% DPI",
     LoadingTitle = "PhuocThoPC  /  Control Hub",
-    LoadingSubtitle = "V10.2  •  Bạc hà đêm",
+    LoadingSubtitle = "V10.3  •  Bạc hà đêm",
     ConfigurationSaving = { Enabled = false },
     Discord = { Enabled = false },
     KeySystem = false,
@@ -616,6 +621,27 @@ TabCombat:CreateDropdown({
         local val = type(selected) == "table" and selected[1] or selected
         if val then Config.FovInsetMode = val end
     end,
+})
+TabCombat:CreateSlider({
+    Name = "Drawing Scale (x100)",
+    Range = { 80, 200 },
+    Increment = 5,
+    CurrentValue = math.floor(Config.DrawingScale * 100),
+    Callback = function(v) Config.DrawingScale = v / 100 end,
+})
+TabCombat:CreateSlider({
+    Name = "Offset X (px)",
+    Range = { -600, 600 },
+    Increment = 10,
+    CurrentValue = Config.ScreenOffsetX,
+    Callback = function(v) Config.ScreenOffsetX = v end,
+})
+TabCombat:CreateSlider({
+    Name = "Offset Y (px)",
+    Range = { -400, 400 },
+    Increment = 10,
+    CurrentValue = Config.ScreenOffsetY,
+    Callback = function(v) Config.ScreenOffsetY = v end,
 })
 
 TabCombat:CreateSection("Hitbox & Auto Attack")
@@ -742,7 +768,7 @@ RunService:BindToRenderStep(renderStepName, Enum.RenderPriority.Camera.Value + 1
     if not camera then return end
 
     local screenCenter = getScreenCenter()
-    local tracerOrigin = Vector2.new(screenCenter.X, camera.ViewportSize.Y)
+    local tracerOrigin = Vector2.new(screenCenter.X, camera.ViewportSize.Y * Config.DrawingScale)
     local targetPart, isMob, screenDist = getBestTargetInFov()
     currentLockedTarget = targetPart
     currentLockedIsMob = isMob
@@ -1019,7 +1045,7 @@ _G.PhuocThoHubV10CleanUp = function()
 end
 
 Rayfield:Notify({
-    Title = "PHUOCTHOPC HUB v10.2",
-    Content = hookInstalled and "Đã tải v10.2 (Centered FOV + ESP + Hook sẵn sàng)." or "Đã tải v10.2 (Centered FOV + ESP; hook chưa xác nhận).",
+    Title = "PHUOCTHOPC HUB v10.3",
+    Content = hookInstalled and "Đã tải v10.3 (1080p 125% DPI + Hook sẵn sàng)." or "Đã tải v10.3 (1080p 125% DPI; hook chưa xác nhận).",
     Duration = 3,
 })
