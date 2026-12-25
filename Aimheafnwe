@@ -1,0 +1,1025 @@
+-- =====================================================================
+-- PHUOCTHOPC CONTROL HUB - V10.2 (FULL REBUILD - CENTERED FOV & ESP)
+-- =====================================================================
+
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local TeleportService = game:GetService("TeleportService")
+local Workspace = game:GetService("Workspace")
+local GuiService = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+local mouse = player:GetMouse()
+local camera = Workspace.CurrentCamera
+
+if _G.PhuocThoHubV10CleanUp then
+    pcall(_G.PhuocThoHubV10CleanUp)
+end
+
+-- =====================================================================
+-- CẤU HÌNH TRẠNG THÁI & THÔNG SỐ
+-- =====================================================================
+local Config = {
+    -- Combat & Aim
+    SilentAim = true,
+    Aimlock = false,
+    AutoAimNoKey = true,
+    AimlockKey = Enum.KeyCode.E,
+    TargetMode = "Players",      -- "Players" | "Mobs" | "Both"
+    TargetPart = "HumanoidRootPart",
+    TeamCheck = true,
+    FovRadius = 180,
+    ShowFov = true,
+    FovInsetMode = "Subtract",   -- "Subtract" | "Add" | "None"
+    AimSmoothness = 0.45,
+    HitboxEnabled = false,
+    HitboxSize = 14,
+    HitboxTransparency = 0.75,
+
+    -- Mob Auto Farm Support
+    MobScanDistance = 250,
+    MaxMobEsp = 20,
+    AutoFireMob = false,
+    FireDelay = 0.16,
+
+    -- Movement
+    SpeedEnabled = false,
+    WalkSpeed = 52,
+    JumpPowerEnabled = false,
+    JumpPower = 80,
+    FlyEnabled = false,
+    FlySpeed = 75,
+    NoclipEnabled = false,
+    InfJumpEnabled = false,
+
+    -- Visuals
+    HighlightEspEnabled = false,
+    BoxEspEnabled = true,
+    HealthBarEnabled = true,
+    SkeletonEspEnabled = true,
+    TracerEspEnabled = false,
+    InfoEspEnabled = true,
+    MobEspEnabled = false,
+    EspMaxDistance = 1200,
+
+    -- System
+    AntiAfkEnabled = true,
+}
+
+local Colors = {
+    Enemy = Color3.fromRGB(255, 65, 92),
+    Team = Color3.fromRGB(52, 224, 145),
+    Mob = Color3.fromRGB(255, 155, 52),
+    Locked = Color3.fromRGB(255, 225, 45),
+    Neutral = Color3.fromRGB(240, 248, 255),
+    Fov = Color3.fromRGB(128, 201, 178),
+    HpBg = Color3.fromRGB(18, 24, 28),
+}
+
+local DEFAULT_HITBOX_SIZE = Vector3.new(2, 2, 1)
+
+local R15_BONES = {
+    { "Head", "UpperTorso" },
+    { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" },
+    { "LeftUpperArm", "LeftLowerArm" },
+    { "LeftLowerArm", "LeftHand" },
+    { "UpperTorso", "RightUpperArm" },
+    { "RightUpperArm", "RightLowerArm" },
+    { "RightLowerArm", "RightHand" },
+    { "LowerTorso", "LeftUpperLeg" },
+    { "LeftUpperLeg", "LeftLowerLeg" },
+    { "LeftLowerLeg", "LeftFoot" },
+    { "LowerTorso", "RightUpperLeg" },
+    { "RightUpperLeg", "RightLowerLeg" },
+    { "RightLowerLeg", "RightFoot" },
+}
+
+local R6_BONES = {
+    { "Head", "Torso" },
+    { "Torso", "Left Arm" },
+    { "Torso", "Right Arm" },
+    { "Torso", "Left Leg" },
+    { "Torso", "Right Leg" },
+}
+
+local connections = {}
+local playerEspObjects = {}
+local mobEspObjects = {}
+local originalCanCollide = {}
+local cachedMobs = {}
+local currentLockedTarget = nil
+local currentLockedIsMob = false
+local hubRunning = true
+
+local function track(conn)
+    table.insert(connections, conn)
+    return conn
+end
+
+local function safeDrawing(className, props)
+    local ok, obj = pcall(function()
+        local d = Drawing.new(className)
+        if props then
+            for k, v in pairs(props) do
+                d[k] = v
+            end
+        end
+        return d
+    end)
+    return ok and obj or nil
+end
+
+local function hideDrawingList(list)
+    if not list then return end
+    for i = 1, #list do
+        local item = list[i]
+        if item then item.Visible = false end
+    end
+end
+
+local function removeDrawingList(list)
+    if not list then return end
+    for i = #list, 1, -1 do
+        local item = list[i]
+        if item then pcall(function() item:Remove() end) end
+        list[i] = nil
+    end
+end
+
+-- =====================================================================
+-- HỖ TRỢ TỌA ĐỘ MÀN HÌNH, MỤC TIÊU & TEAM CHECK
+-- =====================================================================
+local function getScreenCenter()
+    if not camera then camera = Workspace.CurrentCamera end
+    if not camera then return Vector2.zero end
+
+    local vp = camera.ViewportSize
+    local baseCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local inset = Vector2.zero
+
+    if Config.FovInsetMode ~= "None" then
+        local ok, topLeftInset = pcall(function()
+            return GuiService:GetGuiInset()
+        end)
+        if ok and typeof(topLeftInset) == "Vector2" then
+            inset = topLeftInset
+        end
+    end
+
+    if Config.FovInsetMode == "Subtract" then
+        return baseCenter - inset
+    elseif Config.FovInsetMode == "Add" then
+        return baseCenter + inset
+    end
+    return baseCenter
+end
+
+local function getRootPart(char)
+    if not char then return nil end
+    return char:FindFirstChild("HumanoidRootPart")
+        or char:FindFirstChild("Torso")
+        or char:FindFirstChild("UpperTorso")
+end
+
+local function isSameTeam(otherPlayer)
+    if not Config.TeamCheck or not otherPlayer then return false end
+    if player.Team ~= nil and otherPlayer.Team ~= nil and player.Team == otherPlayer.Team then
+        return true
+    end
+    return false
+end
+
+local function isPlayerCharacter(model)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character == model then
+            return true
+        end
+    end
+    return false
+end
+
+local function resolveTargetPart(model, isMob)
+    if not model then return nil end
+    if isMob then
+        return model:FindFirstChild("Head")
+            or model:FindFirstChild("HumanoidRootPart")
+            or getRootPart(model)
+    end
+    return model:FindFirstChild(Config.TargetPart)
+        or model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChild("Head")
+end
+
+-- =====================================================================
+-- QUÉT QUÁI / NPC ĐỊNH KỲ
+-- =====================================================================
+local function scanMobsOnce()
+    local found = {}
+    local myChar = player.Character
+    local myRoot = getRootPart(myChar)
+    local searchContainer = Workspace:FindFirstChild("Enemies") or Workspace
+
+    for _, obj in ipairs(searchContainer:GetDescendants()) do
+        if obj:IsA("Model") and obj ~= myChar and not isPlayerCharacter(obj) then
+            local hum = obj:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local root = getRootPart(obj)
+                local head = obj:FindFirstChild("Head")
+                local anchor = root or head
+                if anchor then
+                    local dist = myRoot and math.floor((myRoot.Position - anchor.Position).Magnitude) or 0
+                    if dist <= math.min(Config.MobScanDistance, Config.EspMaxDistance) then
+                        found[#found + 1] = {
+                            Model = obj,
+                            Humanoid = hum,
+                            Root = root,
+                            Head = head,
+                            Distance = dist,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(found, function(a, b)
+        return a.Distance < b.Distance
+    end)
+
+    if #found > Config.MaxMobEsp then
+        local trimmed = table.create(Config.MaxMobEsp)
+        for i = 1, Config.MaxMobEsp do
+            trimmed[i] = found[i]
+        end
+        return trimmed
+    end
+    return found
+end
+
+task.spawn(function()
+    while hubRunning do
+        local needMobs = Config.MobEspEnabled
+            or Config.TargetMode == "Mobs"
+            or Config.TargetMode == "Both"
+            or Config.AutoFireMob
+
+        if needMobs then
+            local ok, res = pcall(scanMobsOnce)
+            if ok and type(res) == "table" then
+                cachedMobs = res
+            end
+        else
+            cachedMobs = {}
+        end
+        task.wait(0.45)
+    end
+end)
+
+-- =====================================================================
+-- TÌM MỤC TIÊU TRONG FOV
+-- =====================================================================
+local function getBestTargetInFov()
+    if not camera then camera = Workspace.CurrentCamera end
+    if not camera then return nil, false, math.huge end
+
+    local bestPart, bestIsMob = nil, false
+    local shortestDist = Config.FovRadius
+    local screenCenter = getScreenCenter()
+
+    if Config.TargetMode == "Players" or Config.TargetMode == "Both" then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local char = plr.Character
+            if plr ~= player and char and not isSameTeam(plr) then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                local part = resolveTargetPart(char, false)
+                if hum and hum.Health > 0 and part and part:IsA("BasePart") then
+                    local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+                        if dist <= shortestDist then
+                            shortestDist = dist
+                            bestPart = part
+                            bestIsMob = false
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if Config.TargetMode == "Mobs" or Config.TargetMode == "Both" then
+        for _, mob in ipairs(cachedMobs) do
+            if mob.Model and mob.Model.Parent and mob.Humanoid and mob.Humanoid.Health > 0 then
+                local part = resolveTargetPart(mob.Model, true)
+                if part and part:IsA("BasePart") then
+                    local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+                        if dist <= shortestDist then
+                            shortestDist = dist
+                            bestPart = part
+                            bestIsMob = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return bestPart, bestIsMob, shortestDist
+end
+
+-- =====================================================================
+-- HOOK METATABLE (CÓ KIỂM TRA KHẢ NĂNG EXECUTOR)
+-- =====================================================================
+local gmt = getrawmetatable and getrawmetatable(game)
+local oldIndex, oldNamecall = nil, nil
+local hookInstalled = false
+
+if gmt and setreadonly and newcclosure and getnamecallmethod and checkcaller then
+    pcall(function()
+        setreadonly(gmt, false)
+        oldIndex = gmt.__index
+        oldNamecall = gmt.__namecall
+
+        gmt.__index = newcclosure(function(self, key)
+            if Config.SilentAim and not checkcaller() and self == mouse then
+                local targetPart = currentLockedTarget
+                if targetPart and targetPart.Parent then
+                    if key == "Hit" then
+                        return CFrame.new(targetPart.Position)
+                    elseif key == "Target" then
+                        return targetPart
+                    elseif key == "UnitRay" then
+                        local origin = camera and camera.CFrame.Position or targetPart.Position
+                        return Ray.new(origin, (targetPart.Position - origin).Unit)
+                    end
+                end
+            end
+            return oldIndex(self, key)
+        end)
+
+        gmt.__namecall = newcclosure(function(self, ...)
+            local args = { ... }
+            local method = getnamecallmethod()
+
+            if Config.SilentAim and not checkcaller() and self == Workspace then
+                local targetPart = currentLockedTarget
+                if targetPart and targetPart.Parent then
+                    if method == "Raycast" and typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
+                        local origin = args[1]
+                        args[2] = (targetPart.Position - origin).Unit * 1500
+                        return oldNamecall(self, table.unpack(args))
+                    elseif (method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay") and typeof(args[1]) == "Ray" then
+                        local origin = args[1].Origin
+                        args[1] = Ray.new(origin, (targetPart.Position - origin).Unit * 1500)
+                        return oldNamecall(self, table.unpack(args))
+                    end
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+
+        setreadonly(gmt, true)
+        hookInstalled = true
+    end)
+end
+
+-- =====================================================================
+-- DỌN DẸP & TÍNH TOÁN BOX ESP
+-- =====================================================================
+local function createPlayerEspEntry()
+    return {
+        BoxOutline = safeDrawing("Square", { Thickness = 3, Filled = false, Transparency = 0.5, Visible = false }),
+        Box = safeDrawing("Square", { Thickness = 1.4, Filled = false, Transparency = 0.95, Visible = false }),
+        HpBg = safeDrawing("Line", { Thickness = 4, Transparency = 0.8, Color = Colors.HpBg, Visible = false }),
+        HpFg = safeDrawing("Line", { Thickness = 2.4, Transparency = 0.95, Visible = false }),
+        Tracer = safeDrawing("Line", { Thickness = 1.3, Transparency = 0.78, Visible = false }),
+        NameLabel = safeDrawing("Text", { Size = 14, Center = true, Outline = true, Font = Drawing.Fonts.Plex, Visible = false }),
+        MetaLabel = safeDrawing("Text", { Size = 12, Center = true, Outline = true, Font = Drawing.Fonts.Plex, Visible = false }),
+        Bones = {},
+    }
+end
+
+local function clearPlayerVisuals(plr)
+    local entry = playerEspObjects[plr]
+    if entry then
+        for _, key in ipairs({ "BoxOutline", "Box", "HpBg", "HpFg", "Tracer", "NameLabel", "MetaLabel" }) do
+            if entry[key] then pcall(function() entry[key]:Remove() end) end
+        end
+        removeDrawingList(entry.Bones)
+        playerEspObjects[plr] = nil
+    end
+    if plr and plr.Character then
+        local hl = plr.Character:FindFirstChild("PhuocTho_HL")
+        if hl then pcall(function() hl:Destroy() end) end
+    end
+end
+
+local function clearSingleMobVisuals(mobModel)
+    local entry = mobEspObjects[mobModel]
+    if entry then
+        if entry.Tracer then pcall(function() entry.Tracer:Remove() end) end
+        if entry.Label then pcall(function() entry.Label:Remove() end) end
+        mobEspObjects[mobModel] = nil
+    end
+end
+
+local function clearAllMobVisuals()
+    for mobModel in pairs(mobEspObjects) do
+        clearSingleMobVisuals(mobModel)
+    end
+end
+
+local function restoreNoclip()
+    for part, canCollide in pairs(originalCanCollide) do
+        if part and part.Parent then
+            pcall(function() part.CanCollide = canCollide end)
+        end
+    end
+    table.clear(originalCanCollide)
+end
+
+local function resetHitboxes()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then
+            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                pcall(function()
+                    hrp.Size = DEFAULT_HITBOX_SIZE
+                    hrp.Transparency = 1
+                end)
+            end
+        end
+    end
+end
+
+local function getCharacterBones(char, hum)
+    if hum and hum.RigType == Enum.HumanoidRigType.R6 then
+        return R6_BONES
+    end
+    return char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
+end
+
+local function updateSkeletonEsp(char, hum, espEntry, color)
+    if not Config.SkeletonEspEnabled then
+        hideDrawingList(espEntry.Bones)
+        return
+    end
+
+    local bonePairs = getCharacterBones(char, hum)
+    while #espEntry.Bones < #bonePairs do
+        local line = safeDrawing("Line", { Thickness = 1.5, Transparency = 0.88, Visible = false })
+        if not line then break end
+        espEntry.Bones[#espEntry.Bones + 1] = line
+    end
+
+    for idx, pair in ipairs(bonePairs) do
+        local line = espEntry.Bones[idx]
+        if line then
+            local partA = char:FindFirstChild(pair[1])
+            local partB = char:FindFirstChild(pair[2])
+            if partA and partB and partA:IsA("BasePart") and partB:IsA("BasePart") then
+                local posA, onA = camera:WorldToViewportPoint(partA.Position)
+                local posB, onB = camera:WorldToViewportPoint(partB.Position)
+                if onA and onB then
+                    line.From = Vector2.new(posA.X, posA.Y)
+                    line.To = Vector2.new(posB.X, posB.Y)
+                    line.Color = color
+                    line.Visible = true
+                else
+                    line.Visible = false
+                end
+            else
+                line.Visible = false
+            end
+        end
+    end
+
+    for idx = #bonePairs + 1, #espEntry.Bones do
+        espEntry.Bones[idx].Visible = false
+    end
+end
+
+local function computeBoxBounds(char, root)
+    local head = char:FindFirstChild("Head")
+    local topWorld = head and (head.Position + Vector3.new(0, 0.9, 0)) or (root.Position + Vector3.new(0, 3.0, 0))
+    local bottomWorld = root.Position - Vector3.new(0, 3.2, 0)
+
+    local topScreen, topOk = camera:WorldToViewportPoint(topWorld)
+    local botScreen, botOk = camera:WorldToViewportPoint(bottomWorld)
+    if not (topOk and botOk) then return nil end
+
+    local height = math.max(18, math.abs(botScreen.Y - topScreen.Y))
+    local width = math.clamp(height * 0.56, 14, 240)
+    local cx = (topScreen.X + botScreen.X) * 0.5
+    local topY = math.min(topScreen.Y, botScreen.Y)
+
+    return cx - width * 0.5, topY, width, height
+end
+
+local function healthColor(ratio)
+    ratio = math.clamp(ratio, 0, 1)
+    if ratio > 0.5 then
+        return Color3.fromRGB(52, 224, 145):Lerp(Color3.fromRGB(255, 215, 64), (1 - ratio) * 2)
+    end
+    return Color3.fromRGB(255, 215, 64):Lerp(Color3.fromRGB(255, 65, 92), (0.5 - ratio) * 2)
+end
+
+-- =====================================================================
+-- GIAO DIỆN RAYFIELD UI V10.2
+-- =====================================================================
+local rgb = Color3.fromRGB
+local mint = {
+    TextColor = rgb(228, 242, 239),
+    Background = rgb(18, 30, 34), Topbar = rgb(26, 43, 47), Shadow = rgb(9, 16, 18),
+    NotificationBackground = rgb(26, 43, 47), NotificationActionsBackground = rgb(197, 233, 222),
+    TabBackground = rgb(32, 49, 53), TabStroke = rgb(61, 84, 85),
+    TabBackgroundSelected = rgb(166, 224, 207), TabTextColor = rgb(213, 231, 228),
+    SelectedTabTextColor = rgb(18, 44, 39),
+    ElementBackground = rgb(27, 43, 47), ElementBackgroundHover = rgb(35, 55, 58),
+    SecondaryElementBackground = rgb(22, 36, 40), ElementStroke = rgb(50, 72, 75),
+    SecondaryElementStroke = rgb(43, 61, 65),
+    SliderBackground = rgb(48, 91, 88), SliderProgress = rgb(77, 145, 129), SliderStroke = rgb(128, 201, 178),
+    ToggleBackground = rgb(21, 34, 38), ToggleEnabled = rgb(159, 224, 200),
+    ToggleDisabled = rgb(109, 125, 130), ToggleEnabledStroke = rgb(190, 238, 218),
+    ToggleDisabledStroke = rgb(128, 143, 147), ToggleEnabledOuterStroke = rgb(94, 148, 135),
+    ToggleDisabledOuterStroke = rgb(62, 80, 84), DropdownSelected = rgb(50, 78, 77),
+    DropdownUnselected = rgb(29, 45, 49), InputBackground = rgb(23, 37, 41),
+    InputStroke = rgb(73, 98, 100), PlaceholderColor = rgb(169, 191, 191),
+}
+local themeNames = { "Bạc hà đêm", "Tím thạch anh", "Đại dương", "Hổ phách" }
+local menuThemes = {
+    [themeNames[1]] = mint,
+    [themeNames[2]] = "Amethyst",
+    [themeNames[3]] = "Ocean",
+    [themeNames[4]] = "AmberGlow",
+}
+local activeThemeName = themeNames[1]
+
+local Window = Rayfield:CreateWindow({
+    Theme = mint,
+    ToggleUIKeybind = Enum.KeyCode.Backquote,
+    Name = "PHUOCTHOPC HUB v10.2 | CENTERED ESP",
+    LoadingTitle = "PhuocThoPC  /  Control Hub",
+    LoadingSubtitle = "V10.2  •  Bạc hà đêm",
+    ConfigurationSaving = { Enabled = false },
+    Discord = { Enabled = false },
+    KeySystem = false,
+})
+
+local TabCombat = Window:CreateTab("⚔️ Combat", 4483362458)
+local TabMovement = Window:CreateTab("🏃 Movement", 4483362458)
+local TabVisuals = Window:CreateTab("👁️ Visuals", 4483362458)
+local TabSystem = Window:CreateTab("⚙️ System", 4483362458)
+
+-- TAB COMBAT
+TabCombat:CreateSection("Aimbot & Silent Aim")
+TabCombat:CreateToggle({ Name = "Silent Aim", CurrentValue = Config.SilentAim, Callback = function(v) Config.SilentAim = v end })
+TabCombat:CreateToggle({ Name = "Camera Aimlock", CurrentValue = Config.Aimlock, Callback = function(v) Config.Aimlock = v end })
+TabCombat:CreateToggle({ Name = "Tự động khóa (Tắt = Giữ E)", CurrentValue = Config.AutoAimNoKey, Callback = function(v) Config.AutoAimNoKey = v end })
+TabCombat:CreateDropdown({
+    Name = "Target Mode",
+    Options = { "Players", "Mobs", "Both" },
+    CurrentOption = { Config.TargetMode },
+    MultipleOptions = false,
+    Callback = function(selected)
+        local val = type(selected) == "table" and selected[1] or selected
+        if val then Config.TargetMode = val end
+    end,
+})
+TabCombat:CreateDropdown({
+    Name = "Target Part",
+    Options = { "HumanoidRootPart", "Head" },
+    CurrentOption = { Config.TargetPart },
+    MultipleOptions = false,
+    Callback = function(selected)
+        local val = type(selected) == "table" and selected[1] or selected
+        if val then Config.TargetPart = val end
+    end,
+})
+TabCombat:CreateToggle({ Name = "Team Check", CurrentValue = Config.TeamCheck, Callback = function(v) Config.TeamCheck = v end })
+TabCombat:CreateSlider({ Name = "FOV Radius", Range = { 40, 450 }, Increment = 5, CurrentValue = Config.FovRadius, Callback = function(v) Config.FovRadius = v end })
+TabCombat:CreateSlider({ Name = "Aim Smoothness (%)", Range = { 10, 100 }, Increment = 5, CurrentValue = math.floor(Config.AimSmoothness * 100), Callback = function(v) Config.AimSmoothness = v / 100 end })
+TabCombat:CreateToggle({ Name = "Hiển thị vòng FOV", CurrentValue = Config.ShowFov, Callback = function(v) Config.ShowFov = v end })
+TabCombat:CreateDropdown({
+    Name = "Chế độ bù lệch tâm FOV (GuiInset)",
+    Options = { "Subtract", "Add", "None" },
+    CurrentOption = { Config.FovInsetMode },
+    MultipleOptions = false,
+    Callback = function(selected)
+        local val = type(selected) == "table" and selected[1] or selected
+        if val then Config.FovInsetMode = val end
+    end,
+})
+
+TabCombat:CreateSection("Hitbox & Auto Attack")
+TabCombat:CreateToggle({
+    Name = "Mở rộng Hitbox",
+    CurrentValue = Config.HitboxEnabled,
+    Callback = function(v)
+        Config.HitboxEnabled = v
+        if not v then resetHitboxes() end
+    end,
+})
+TabCombat:CreateSlider({ Name = "Kích thước Hitbox", Range = { 2, 40 }, Increment = 1, CurrentValue = Config.HitboxSize, Callback = function(v) Config.HitboxSize = v end })
+TabCombat:CreateToggle({ Name = "Auto Fire Mob", CurrentValue = Config.AutoFireMob, Callback = function(v) Config.AutoFireMob = v end })
+
+-- TAB MOVEMENT
+TabMovement:CreateSection("Di chuyển & Bay")
+TabMovement:CreateToggle({ Name = "Speed Hack", CurrentValue = Config.SpeedEnabled, Callback = function(v) Config.SpeedEnabled = v end })
+TabMovement:CreateSlider({ Name = "WalkSpeed", Range = { 16, 220 }, Increment = 2, CurrentValue = Config.WalkSpeed, Callback = function(v) Config.WalkSpeed = v end })
+TabMovement:CreateToggle({ Name = "Custom JumpPower", CurrentValue = Config.JumpPowerEnabled, Callback = function(v) Config.JumpPowerEnabled = v end })
+TabMovement:CreateSlider({ Name = "JumpPower", Range = { 50, 250 }, Increment = 5, CurrentValue = Config.JumpPower, Callback = function(v) Config.JumpPower = v end })
+TabMovement:CreateToggle({ Name = "Fly Mode", CurrentValue = Config.FlyEnabled, Callback = function(v) Config.FlyEnabled = v end })
+TabMovement:CreateSlider({ Name = "Fly Speed", Range = { 15, 300 }, Increment = 5, CurrentValue = Config.FlySpeed, Callback = function(v) Config.FlySpeed = v end })
+TabMovement:CreateToggle({
+    Name = "Noclip",
+    CurrentValue = Config.NoclipEnabled,
+    Callback = function(v)
+        Config.NoclipEnabled = v
+        if not v then restoreNoclip() end
+    end,
+})
+TabMovement:CreateToggle({ Name = "Infinite Jump", CurrentValue = Config.InfJumpEnabled, Callback = function(v) Config.InfJumpEnabled = v end })
+
+-- TAB VISUALS
+TabVisuals:CreateSection("ESP Đẹp & Nhẹ")
+TabVisuals:CreateToggle({ Name = "2D Box ESP", CurrentValue = Config.BoxEspEnabled, Callback = function(v) Config.BoxEspEnabled = v end })
+TabVisuals:CreateToggle({ Name = "Health Bar ESP", CurrentValue = Config.HealthBarEnabled, Callback = function(v) Config.HealthBarEnabled = v end })
+TabVisuals:CreateToggle({ Name = "Skeleton ESP", CurrentValue = Config.SkeletonEspEnabled, Callback = function(v) Config.SkeletonEspEnabled = v end })
+TabVisuals:CreateToggle({ Name = "Highlight ESP", CurrentValue = Config.HighlightEspEnabled, Callback = function(v) Config.HighlightEspEnabled = v end })
+TabVisuals:CreateToggle({ Name = "Info Tag ESP", CurrentValue = Config.InfoEspEnabled, Callback = function(v) Config.InfoEspEnabled = v end })
+TabVisuals:CreateToggle({ Name = "Tracer ESP", CurrentValue = Config.TracerEspEnabled, Callback = function(v) Config.TracerEspEnabled = v end })
+TabVisuals:CreateSlider({ Name = "Giới hạn khoảng cách ESP", Range = { 200, 3000 }, Increment = 100, CurrentValue = Config.EspMaxDistance, Callback = function(v) Config.EspMaxDistance = v end })
+TabVisuals:CreateToggle({
+    Name = "Mob ESP",
+    CurrentValue = Config.MobEspEnabled,
+    Callback = function(v)
+        Config.MobEspEnabled = v
+        if not v then clearAllMobVisuals() end
+    end,
+})
+
+-- TAB SYSTEM
+TabSystem:CreateSection("Giao diện")
+TabSystem:CreateDropdown({
+    Name = "Bảng màu menu",
+    Options = themeNames,
+    CurrentOption = { activeThemeName },
+    MultipleOptions = false,
+    Callback = function(selection)
+        local name = type(selection) == "table" and selection[1] or selection
+        if menuThemes[name] and name ~= activeThemeName then
+            Window.ModifyTheme(menuThemes[name])
+            activeThemeName = name
+        end
+    end,
+})
+
+TabSystem:CreateSection("Tiện ích hệ thống")
+TabSystem:CreateToggle({ Name = "Anti-AFK", CurrentValue = Config.AntiAfkEnabled, Callback = function(v) Config.AntiAfkEnabled = v end })
+TabSystem:CreateButton({ Name = "🔄 Rejoin Server", Callback = function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player) end })
+TabSystem:CreateButton({
+    Name = "📋 Copy JobId",
+    Callback = function()
+        if setclipboard then
+            setclipboard(tostring(game.JobId))
+            Rayfield:Notify({ Title = "System", Content = "Đã copy JobId!", Duration = 2 })
+        end
+    end,
+})
+TabSystem:CreateButton({
+    Name = "🗑️ Dọn dẹp & Tắt Hub",
+    Callback = function()
+        if _G.PhuocThoHubV10CleanUp then pcall(_G.PhuocThoHubV10CleanUp) end
+        Rayfield:Destroy()
+    end,
+})
+
+-- =====================================================================
+-- VÒNG LẶP RENDER
+-- =====================================================================
+local fovCircle = safeDrawing("Circle", {
+    Thickness = 1.6,
+    Color = Colors.Fov,
+    Filled = false,
+    Transparency = 0.85,
+    NumSides = 64,
+    Visible = false,
+})
+
+track(player.Idled:Connect(function()
+    if Config.AntiAfkEnabled then
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.zero)
+        end)
+    end
+end))
+
+track(UserInputService.JumpRequest:Connect(function()
+    if Config.InfJumpEnabled then
+        local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end))
+
+track(Players.PlayerRemoving:Connect(clearPlayerVisuals))
+track(player.CharacterAdded:Connect(restoreNoclip))
+
+local lastShotTime = 0
+local renderStepName = "PhuocThoHubV10_Render"
+
+RunService:BindToRenderStep(renderStepName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+    if not hubRunning then return end
+    if not camera then camera = Workspace.CurrentCamera end
+    if not camera then return end
+
+    local screenCenter = getScreenCenter()
+    local tracerOrigin = Vector2.new(screenCenter.X, camera.ViewportSize.Y)
+    local targetPart, isMob, screenDist = getBestTargetInFov()
+    currentLockedTarget = targetPart
+    currentLockedIsMob = isMob
+
+    if fovCircle then
+        fovCircle.Position = screenCenter
+        fovCircle.Radius = Config.FovRadius
+        fovCircle.Color = targetPart and Colors.Locked or Colors.Fov
+        fovCircle.Visible = Config.ShowFov and (Config.SilentAim or Config.Aimlock)
+    end
+
+    local keyHeld = Config.AutoAimNoKey or UserInputService:IsKeyDown(Config.AimlockKey)
+    if Config.Aimlock and keyHeld and targetPart and targetPart.Parent then
+        local desiredCF = CFrame.lookAt(camera.CFrame.Position, targetPart.Position)
+        camera.CFrame = camera.CFrame:Lerp(desiredCF, math.clamp(Config.AimSmoothness, 0.05, 1))
+    end
+
+    if Config.AutoFireMob and isMob and targetPart and screenDist <= 55 then
+        if (os.clock() - lastShotTime) >= Config.FireDelay then
+            lastShotTime = os.clock()
+            local tool = player.Character and player.Character:FindFirstChildOfClass("Tool")
+            if tool then pcall(function() tool:Activate() end) end
+            if mouse1click then pcall(function() mouse1click() end) end
+        end
+    end
+
+    local char = player.Character
+    local root = getRootPart(char)
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+    if char and hum then
+        if Config.SpeedEnabled then hum.WalkSpeed = Config.WalkSpeed end
+        if Config.JumpPowerEnabled then
+            hum.UseJumpPower = true
+            hum.JumpPower = Config.JumpPower
+        end
+
+        if Config.NoclipEnabled then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    if originalCanCollide[part] == nil then originalCanCollide[part] = part.CanCollide end
+                    part.CanCollide = false
+                end
+            end
+        end
+
+        if Config.FlyEnabled and root then
+            hum.PlatformStand = true
+            local moveDir = Vector3.zero
+            local camCF = camera.CFrame
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += camCF.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= camCF.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= camCF.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += camCF.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir += Vector3.yAxis end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveDir -= Vector3.yAxis end
+            if moveDir.Magnitude > 0 then
+                root.CFrame = root.CFrame + (moveDir.Unit * Config.FlySpeed * dt)
+            end
+            root.AssemblyLinearVelocity = Vector3.zero
+        elseif hum.PlatformStand then
+            hum.PlatformStand = false
+        end
+    end
+
+    -- Player ESP & Hitbox
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player and plr.Character then
+            local tChar = plr.Character
+            local tRoot = getRootPart(tChar)
+            local tHum = tChar:FindFirstChildOfClass("Humanoid")
+
+            if tRoot and tHum and tHum.Health > 0 then
+                local distStuds = root and math.floor((root.Position - tRoot.Position).Magnitude) or 0
+                local sameTeam = isSameTeam(plr)
+                local isLockedPlr = targetPart and targetPart:IsDescendantOf(tChar)
+                local activeColor = isLockedPlr and Colors.Locked or (sameTeam and Colors.Team or Colors.Enemy)
+
+                if Config.HitboxEnabled and not sameTeam then
+                    tRoot.Size = Vector3.new(Config.HitboxSize, Config.HitboxSize, Config.HitboxSize)
+                    tRoot.Transparency = Config.HitboxTransparency
+                    tRoot.CanCollide = false
+                else
+                    tRoot.Size = DEFAULT_HITBOX_SIZE
+                    tRoot.Transparency = 1
+                end
+
+                local hl = tChar:FindFirstChild("PhuocTho_HL")
+                if Config.HighlightEspEnabled then
+                    if not hl then
+                        hl = Instance.new("Highlight")
+                        hl.Name = "PhuocTho_HL"
+                        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                        hl.Parent = tChar
+                    end
+                    hl.Enabled = true
+                    hl.FillColor = activeColor
+                    hl.OutlineColor = Colors.Neutral
+                    hl.FillTransparency = 0.65
+                    hl.OutlineTransparency = 0.25
+                elseif hl then
+                    hl.Enabled = false
+                end
+
+                if distStuds <= Config.EspMaxDistance then
+                    local esp = playerEspObjects[plr]
+                    if not esp then
+                        esp = createPlayerEspEntry()
+                        playerEspObjects[plr] = esp
+                    end
+
+                    local x, y, w, h = computeBoxBounds(tChar, tRoot)
+                    local centerPos, onScreen = camera:WorldToViewportPoint(tRoot.Position)
+
+                    if x and onScreen then
+                        if esp.Box and esp.BoxOutline then
+                            if Config.BoxEspEnabled then
+                                esp.BoxOutline.Position = Vector2.new(x - 1, y - 1)
+                                esp.BoxOutline.Size = Vector2.new(w + 2, h + 2)
+                                esp.BoxOutline.Color = Colors.HpBg
+                                esp.BoxOutline.Visible = true
+
+                                esp.Box.Position = Vector2.new(x, y)
+                                esp.Box.Size = Vector2.new(w, h)
+                                esp.Box.Color = activeColor
+                                esp.Box.Visible = true
+                            else
+                                esp.Box.Visible = false
+                                esp.BoxOutline.Visible = false
+                            end
+                        end
+
+                        if esp.HpBg and esp.HpFg then
+                            if Config.HealthBarEnabled and tHum.MaxHealth > 0 then
+                                local ratio = math.clamp(tHum.Health / tHum.MaxHealth, 0, 1)
+                                local barX = x - 6
+                                esp.HpBg.From = Vector2.new(barX, y)
+                                esp.HpBg.To = Vector2.new(barX, y + h)
+                                esp.HpBg.Visible = true
+
+                                esp.HpFg.From = Vector2.new(barX, y + h * (1 - ratio))
+                                esp.HpFg.To = Vector2.new(barX, y + h)
+                                esp.HpFg.Color = healthColor(ratio)
+                                esp.HpFg.Visible = true
+                            else
+                                esp.HpBg.Visible = false
+                                esp.HpFg.Visible = false
+                            end
+                        end
+
+                        if esp.Tracer then
+                            if Config.TracerEspEnabled then
+                                esp.Tracer.From = tracerOrigin
+                                esp.Tracer.To = Vector2.new(centerPos.X, centerPos.Y)
+                                esp.Tracer.Color = activeColor
+                                esp.Tracer.Visible = true
+                            else
+                                esp.Tracer.Visible = false
+                            end
+                        end
+
+                        if esp.NameLabel and esp.MetaLabel then
+                            if Config.InfoEspEnabled then
+                                esp.NameLabel.Text = isLockedPlr and ("★ " .. plr.DisplayName) or plr.DisplayName
+                                esp.NameLabel.Position = Vector2.new(x + w * 0.5, y - 18)
+                                esp.NameLabel.Color = activeColor
+                                esp.NameLabel.Visible = true
+
+                                esp.MetaLabel.Text = string.format("%d HP  •  %d m", math.floor(tHum.Health), distStuds)
+                                esp.MetaLabel.Position = Vector2.new(x + w * 0.5, y + h + 3)
+                                esp.MetaLabel.Color = Colors.Neutral
+                                esp.MetaLabel.Visible = true
+                            else
+                                esp.NameLabel.Visible = false
+                                esp.MetaLabel.Visible = false
+                            end
+                        end
+
+                        updateSkeletonEsp(tChar, tHum, esp, activeColor)
+                    else
+                        esp.Box.Visible = false
+                        esp.BoxOutline.Visible = false
+                        esp.HpBg.Visible = false
+                        esp.HpFg.Visible = false
+                        esp.Tracer.Visible = false
+                        esp.NameLabel.Visible = false
+                        esp.MetaLabel.Visible = false
+                        hideDrawingList(esp.Bones)
+                    end
+                else
+                    clearPlayerVisuals(plr)
+                end
+            else
+                clearPlayerVisuals(plr)
+            end
+        end
+    end
+
+    -- Mob ESP
+    if Config.MobEspEnabled then
+        local activeMobSet = {}
+        for _, mob in ipairs(cachedMobs) do
+            local mModel = mob.Model
+            local mAnchor = mob.Head or mob.Root
+            if mModel and mModel.Parent and mAnchor and mob.Humanoid and mob.Humanoid.Health > 0 then
+                activeMobSet[mModel] = true
+                if not mobEspObjects[mModel] then
+                    mobEspObjects[mModel] = {
+                        Tracer = safeDrawing("Line", { Thickness = 1.3, Transparency = 0.78, Visible = false }),
+                        Label = safeDrawing("Text", { Size = 13, Center = true, Outline = true, Font = Drawing.Fonts.Plex, Visible = false }),
+                    }
+                end
+
+                local mEsp = mobEspObjects[mModel]
+                local screenPos, onScreen = camera:WorldToViewportPoint(mAnchor.Position)
+                if onScreen then
+                    local mobColor = (targetPart and targetPart:IsDescendantOf(mModel)) and Colors.Locked or Colors.Mob
+                    if mEsp.Tracer then
+                        mEsp.Tracer.From = tracerOrigin
+                        mEsp.Tracer.To = Vector2.new(screenPos.X, screenPos.Y)
+                        mEsp.Tracer.Color = mobColor
+                        mEsp.Tracer.Visible = Config.TracerEspEnabled
+                    end
+                    if mEsp.Label then
+                        mEsp.Label.Text = string.format("[NPC] %s • %d HP • %d", mModel.Name, math.floor(mob.Humanoid.Health), mob.Distance)
+                        mEsp.Label.Position = Vector2.new(screenPos.X, screenPos.Y - 18)
+                        mEsp.Label.Color = mobColor
+                        mEsp.Label.Visible = Config.InfoEspEnabled
+                    end
+                else
+                    mEsp.Tracer.Visible = false
+                    mEsp.Label.Visible = false
+                end
+            end
+        end
+
+        for trackedModel in pairs(mobEspObjects) do
+            if not activeMobSet[trackedModel] or not trackedModel.Parent then
+                clearSingleMobVisuals(trackedModel)
+            end
+        end
+    else
+        clearAllMobVisuals()
+    end
+end)
+
+_G.PhuocThoHubV10CleanUp = function()
+    hubRunning = false
+    Config.SilentAim = false
+    Config.Aimlock = false
+    Config.AutoFireMob = false
+    Config.FlyEnabled = false
+    Config.NoclipEnabled = false
+    Config.HitboxEnabled = false
+
+    pcall(function() RunService:UnbindFromRenderStep(renderStepName) end)
+    for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
+    table.clear(connections)
+
+    if fovCircle then pcall(function() fovCircle:Remove() end); fovCircle = nil end
+    for plr in pairs(playerEspObjects) do clearPlayerVisuals(plr) end
+    clearAllMobVisuals()
+    restoreNoclip()
+    resetHitboxes()
+
+    if player.Character then
+        local hum = player.Character:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.PlatformStand = false
+            hum.WalkSpeed = 16
+            hum.JumpPower = 50
+        end
+    end
+end
+
+Rayfield:Notify({
+    Title = "PHUOCTHOPC HUB v10.2",
+    Content = hookInstalled and "Đã tải v10.2 (Centered FOV + ESP + Hook sẵn sàng)." or "Đã tải v10.2 (Centered FOV + ESP; hook chưa xác nhận).",
+    Duration = 3,
+})
